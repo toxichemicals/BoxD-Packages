@@ -1,0 +1,76 @@
+exec=inline
+final=finaldir
+
+inscript{
+set -e
+
+XORG_VER="21.1.26"
+LIBINPUT_VER="1.5.0"
+
+rm -rf src finaldir
+mkdir -p src finaldir
+
+echo "==> Downloading xorg-server and xf86-input-libinput..."
+curl -L -o "src/xorg-server-${XORG_VER}.tar.xz" \
+  "https://www.x.org/pub/individual/xserver/xorg-server-${XORG_VER}.tar.xz"
+curl -L -o "src/xf86-input-libinput-${LIBINPUT_VER}.tar.xz" \
+  "https://www.x.org/releases/individual/driver/xf86-input-libinput-${LIBINPUT_VER}.tar.xz"
+
+tar -xf "src/xorg-server-${XORG_VER}.tar.xz" -C src
+tar -xf "src/xf86-input-libinput-${LIBINPUT_VER}.tar.xz" -C src
+
+echo "==> Building xorg-server..."
+meson setup "src/xorg-server-${XORG_VER}/build" "src/xorg-server-${XORG_VER}" \
+  --prefix=/usr \
+  -Dxorg=true \
+  -Dxnest=false \
+  -Dxvfb=false \
+  -Dxephyr=false \
+  -Dglamor=true \
+  -Dudev=true \
+  -Dsystemd_logind=false
+ninja -C "src/xorg-server-${XORG_VER}/build"
+DESTDIR="$(pwd)/finaldir" ninja -C "src/xorg-server-${XORG_VER}/build" install
+
+echo "==> Building xf86-input-libinput..."
+export PKG_CONFIG_PATH="$(pwd)/finaldir/usr/lib/pkgconfig:$(pwd)/finaldir/usr/share/pkgconfig:${PKG_CONFIG_PATH:-}"
+export CFLAGS="-I$(pwd)/finaldir/usr/include -I$(pwd)/finaldir/usr/include/xorg ${CFLAGS:-}"
+export CPPFLAGS="-I$(pwd)/finaldir/usr/include -I$(pwd)/finaldir/usr/include/xorg ${CPPFLAGS:-}"
+
+cd "src/xf86-input-libinput-${LIBINPUT_VER}"
+./configure --prefix=/usr --with-xorg-module-dir=/usr/lib/xorg/modules
+make -j$(nproc)
+make DESTDIR="$(pwd)/../../finaldir" install
+cd ../..
+
+echo "==> Staging /etc/X11/xorg.conf.d/99-libinput.conf, /tmp/.X11-unix, and /var/lib/xkb..."
+mkdir -p finaldir/etc/X11/xorg.conf.d finaldir/tmp/.X11-unix finaldir/var/lib/xkb
+if [ -f "src/xf86-input-libinput-${LIBINPUT_VER}/conf/99-libinput.conf" ]; then
+  cp "src/xf86-input-libinput-${LIBINPUT_VER}/conf/99-libinput.conf" \
+     finaldir/etc/X11/xorg.conf.d/99-libinput.conf
+fi
+chmod 1777 finaldir/tmp/.X11-unix finaldir/var/lib/xkb
+
+echo "==> Staging modesetting_drv.so, libmd*, xkb, xkbcomp, and libs/* at end of build..."
+mkdir -p finaldir/usr/lib/xorg/modules/drivers finaldir/usr/lib finaldir/usr/bin finaldir/usr/share/X11
+if [ -f "src/xorg-server-${XORG_VER}/build/hw/xfree86/drivers/modesetting/modesetting_drv.so" ]; then
+  cp -f "src/xorg-server-${XORG_VER}/build/hw/xfree86/drivers/modesetting/modesetting_drv.so" \
+        finaldir/usr/lib/xorg/modules/drivers/modesetting_drv.so
+fi
+if compgen -G "libs/libmd*" > /dev/null; then
+  cp -P libs/libmd* finaldir/usr/lib/
+fi
+if compgen -G "libs/*.so*" > /dev/null; then
+  cp -P libs/*.so* finaldir/usr/lib/
+fi
+if [ -d "libs/xkb" ]; then
+  rm -rf finaldir/usr/share/X11/xkb
+  cp -r libs/xkb finaldir/usr/share/X11/xkb
+fi
+if [ -f "libs/xkbcomp" ]; then
+  cp -f libs/xkbcomp finaldir/usr/bin/xkbcomp
+  chmod 755 finaldir/usr/bin/xkbcomp
+fi
+
+echo "==> Build staged successfully!"
+}

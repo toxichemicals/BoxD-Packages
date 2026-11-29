@@ -1,0 +1,36 @@
+exec=inline
+final=finaldir
+
+inscript{
+set -e
+
+PKG_VER="4.20.2"
+PKG_URL="https://archive.xfce.org/src/xfce/xfce4-settings/4.20/xfce4-settings-${PKG_VER}.tar.bz2"
+
+echo "==> Cleaning previous build and staging directories..."
+rm -rf "xfce4-settings-${PKG_VER}" finaldir
+mkdir -p finaldir
+
+echo "==> Downloading xfce4-settings ${PKG_VER}..."
+if [ ! -f "xfce4-settings-${PKG_VER}.tar.bz2" ]; then
+curl -fL -o "xfce4-settings-${PKG_VER}.tar.bz2" "${PKG_URL}"
+fi
+
+echo "==> Extracting xfce4-settings ${PKG_VER}..."
+tar -xf "xfce4-settings-${PKG_VER}.tar.bz2"
+cd "xfce4-settings-${PKG_VER}"
+
+echo "==> Configuring xfce4-settings..."
+./configure \
+--prefix=/usr \
+--sysconfdir=/etc \
+--disable-debug
+
+echo "==> Compiling xfce4-settings..."
+make -j$(nproc)
+
+echo "==> Staging files into finaldir..."
+make DESTDIR="$(pwd)/../finaldir" install
+
+echo "==> xfce4-settings staged successfully!"
+}

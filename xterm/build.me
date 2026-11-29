@@ -1,0 +1,39 @@
+exec=inline
+final=finaldir
+
+inscript{
+set -e
+
+XTERM_VER="412"
+XTERM_URL="https://invisible-mirror.net/archives/xterm/xterm-${XTERM_VER}.tgz"
+
+echo "==> Cleaning previous build and staging directories..."
+rm -rf "xterm-${XTERM_VER}" finaldir
+mkdir -p finaldir
+
+echo "==> Downloading xterm ${XTERM_VER}..."
+if [ ! -f "xterm-${XTERM_VER}.tgz" ]; then
+curl -fL -o "xterm-${XTERM_VER}.tgz" "${XTERM_URL}"
+fi
+
+echo "==> Extracting xterm ${XTERM_VER}..."
+tar -xf "xterm-${XTERM_VER}.tgz"
+cd "xterm-${XTERM_VER}"
+
+echo "==> Configuring xterm..."
+./configure \
+--prefix=/usr \
+--sysconfdir=/etc/X11 \
+--with-app-defaults=/etc/X11/app-defaults \
+--enable-luit \
+--enable-wide-chars \
+--disable-setuid
+
+echo "==> Compiling xterm..."
+make -j$(nproc)
+
+echo "==> Staging files into finaldir..."
+make DESTDIR="$(pwd)/../finaldir" install
+
+echo "==> xterm staged successfully!"
+}

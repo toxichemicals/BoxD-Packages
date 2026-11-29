@@ -1,0 +1,73 @@
+exec=inline
+final=finaldir
+
+inscript{
+set -e
+
+SSH_VER="10.6p2"
+SYSROOT="$HOME/Projects/BoxD/slapinroot"
+STAGE_DIR="$(pwd)/finaldir"
+
+rm -rf src finaldir
+mkdir -p src "${STAGE_DIR}/usr/lib" "${STAGE_DIR}/var/empty" "${STAGE_DIR}/etc/ssh"
+
+echo "==> Downloading OpenSSH ${SSH_VER}..."
+curl -L -o "src/openssh-${SSH_VER}.tar.gz" \
+  "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-${SSH_VER}.tar.gz"
+tar -xf "src/openssh-${SSH_VER}.tar.gz" -C src
+
+unset PKG_CONFIG_SYSROOT_DIR
+export PKG_CONFIG_PATH="${STAGE_DIR}/usr/lib/pkgconfig:${STAGE_DIR}/usr/share/pkgconfig:/usr/lib/pkgconfig:/usr/share/pkgconfig:${SYSROOT}/usr/lib/pkgconfig:${SYSROOT}/usr/share/pkgconfig:${PKG_CONFIG_PATH:-}"
+export CFLAGS="-I${STAGE_DIR}/usr/include -I/usr/include -I${SYSROOT}/usr/include ${CFLAGS:-}"
+export CPPFLAGS="-I${STAGE_DIR}/usr/include -I/usr/include -I${SYSROOT}/usr/include ${CPPFLAGS:-}"
+export LDFLAGS="-L${STAGE_DIR}/usr/lib -L/usr/lib -L${SYSROOT}/usr/lib -Wl,-rpath-link,${STAGE_DIR}/usr/lib -Wl,-rpath-link,/usr/lib -Wl,-rpath-link,${SYSROOT}/usr/lib ${LDFLAGS:-}"
+
+echo "==> Configuring and building OpenSSH ${SSH_VER}..."
+cd "src/openssh-${SSH_VER}"
+./configure \
+  --prefix=/usr \
+  --sysconfdir=/etc/ssh \
+  --with-privsep-path=/var/empty \
+  --with-privsep-user=sshd \
+  --without-pam
+make -j$(nproc)
+make DESTDIR="${STAGE_DIR}" install
+cd ../..
+
+chmod 0711 "${STAGE_DIR}/var/empty"
+
+# Ensure sensible defaults for lab/QEMU port-forwarded access
+cat > "${STAGE_DIR}/etc/ssh/sshd_config" <<'EOF'
+Port 22
+ListenAddress 0.0.0.0
+PermitRootLogin yes
+PasswordAuthentication yes
+PubkeyAuthentication yes
+Subsystem sftp /usr/libexec/sftp-server
+EOF
+
+echo "==> Staging runtime shared libraries for ssh and sshd..."
+for bin in "${STAGE_DIR}/usr/bin/ssh" "${STAGE_DIR}/usr/sbin/sshd"; do
+  if [ -x "$bin" ]; then
+    ldd "$bin" | awk '/=> \// {print $3}' | sort -u | while read -r lib; do
+      case "$lib" in
+        /lib/libc.so*|/lib/libm.so*|/lib/libpthread.so*|/lib/libdl.so*|/lib/librt.so*|/lib/ld-linux*)
+          ;;
+        *)
+          base="$(basename "$lib")"
+          cp -f "$lib" "${STAGE_DIR}/usr/lib/${base}"
+          dir="$(dirname "$lib")"
+          stem="${base%%.so*}"
+          for f in "${dir}/${stem}.so"*; do
+            if [ -e "$f" ]; then
+              cp -P "$f" "${STAGE_DIR}/usr/lib/" 2>/dev/null || true
+            fi
+          done
+          ;;
+      esac
+    done
+  fi
+done
+
+echo "==> OpenSSH staged to finaldir!"
+}

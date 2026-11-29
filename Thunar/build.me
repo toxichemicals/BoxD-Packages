@@ -1,0 +1,36 @@
+exec=inline
+final=finaldir
+
+inscript{
+set -e
+
+THUNAR_VER="4.20.10"
+THUNAR_URL="https://archive.xfce.org/src/xfce/thunar/4.20/thunar-${THUNAR_VER}.tar.bz2"
+
+echo "==> Cleaning previous build and staging directories..."
+rm -rf "thunar-${THUNAR_VER}" finaldir
+mkdir -p finaldir
+
+echo "==> Downloading Thunar ${THUNAR_VER}..."
+if [ ! -f "thunar-${THUNAR_VER}.tar.bz2" ]; then
+curl -fL -o "thunar-${THUNAR_VER}.tar.bz2" "${THUNAR_URL}"
+fi
+
+echo "==> Extracting Thunar ${THUNAR_VER}..."
+tar -xf "thunar-${THUNAR_VER}.tar.bz2"
+cd "thunar-${THUNAR_VER}"
+
+echo "==> Configuring Thunar..."
+./configure \
+--prefix=/usr \
+--sysconfdir=/etc \
+--disable-debug
+
+echo "==> Compiling Thunar..."
+make -j$(nproc)
+
+echo "==> Staging files into finaldir..."
+make DESTDIR="$(pwd)/../finaldir" install
+
+echo "==> Thunar staged successfully!"
+}

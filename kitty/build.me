@@ -1,0 +1,31 @@
+exec=inline
+final=linux-package
+
+inscript{
+set -e
+
+KITTY_VER="0.51.1"
+KITTY_URL="https://github.com/kovidgoyal/kitty/releases/download/v${KITTY_VER}/kitty-${KITTY_VER}.tar.xz"
+
+echo "==> Cleaning previous build and staging directories..."
+rm -rf "kitty-${KITTY_VER}"
+
+echo "==> Downloading kitty ${KITTY_VER}..."
+if [ ! -f "kitty-${KITTY_VER}.tar.xz" ]; then
+curl -fL -o "kitty-${KITTY_VER}.tar.xz" "${KITTY_URL}"
+fi
+
+echo "==> Extracting kitty ${KITTY_VER}..."
+tar -xf "kitty-${KITTY_VER}.tar.xz"
+cd "kitty-${KITTY_VER}"
+
+echo "==> Building kitty linux-package..."
+make linux-package
+
+echo "==> Staging into finaldir for tapepack..."
+rm -rf ../finaldir
+mkdir -p ../finaldir
+cp -a linux-package/. ../finaldir/
+
+echo "==> kitty staged successfully!"
+}
