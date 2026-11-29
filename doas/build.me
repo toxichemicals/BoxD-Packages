@@ -1,0 +1,46 @@
+exec=inline
+final=finaldir
+
+inscript{
+set -e
+
+echo "==> Cloning OpenDoas source..."
+rm -rf opendoas
+git clone --depth=1 https://github.com/Duncaen/OpenDoas.git opendoas
+cd opendoas
+
+echo "==> Configuring OpenDoas without PAM..."
+./configure --prefix=/usr --without-pam --with-timestamp
+
+echo "==> Compiling source..."
+make -j$(nproc)
+
+echo "==> Staging files to finaldir..."
+mkdir -p ../finaldir/usr/bin ../finaldir/usr/share/man/man1 ../finaldir/usr/share/man/man5 ../finaldir/etc
+cp -f doas ../finaldir/usr/bin/doas
+chmod 0755 ../finaldir/usr/bin/doas
+
+echo "==> Adding /etc/doas.conf (readable during tapepack bundling)..."
+cat << 'EOF' > ../finaldir/etc/doas.conf
+permit persist boxd
+permit persist :wheel
+EOF
+chmod 0644 ../finaldir/etc/doas.conf
+
+echo "==> Adding /usr/bin/sudo wrapper calling doas..."
+cat << 'EOF' > ../finaldir/usr/bin/sudo
+#!/bin/sh
+case "$1" in
+    -i|-s)
+        shift
+        exec doas "${SHELL:-/bin/sh}" -l "$@"
+        ;;
+    *)
+        exec doas "$@"
+        ;;
+esac
+EOF
+chmod 0755 ../finaldir/usr/bin/sudo
+
+echo "==> Build staged successfully!"
+}
