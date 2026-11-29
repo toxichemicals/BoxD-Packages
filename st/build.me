@@ -1,0 +1,30 @@
+uexec=inline
+final=finaldir
+
+inscript{
+set -e
+
+if [ -e ./finaldir ]; then
+  chmod -R u+w ./finaldir 2>/dev/null || true
+  rm -rf ./finaldir
+fi
+rm -rf ./st-src
+
+echo "==> Cloning st source..."
+git clone --depth 1 https://git.suckless.org/st ./st-src
+
+echo "==> Building st..."
+make -C ./st-src clean
+make -C ./st-src -j"$(nproc 2>/dev/null || echo 4)"
+
+echo "==> Staging binary and terminfo into ./finaldir..."
+mkdir -p ./finaldir/usr/bin ./finaldir/usr/share/terminfo
+
+install -m 755 ./st-src/st ./finaldir/usr/bin/st
+
+if command -v tic >/dev/null 2>&1; then
+  TERMINFO="$(pwd)/finaldir/usr/share/terminfo" tic -sx ./st-src/st.info
+fi
+
+echo "==> Build staged successfully!"
+}
