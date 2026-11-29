@@ -8,3 +8,4 @@ xterm > 1.0 | https://github.com/toxichemicals/BoxD-Packages/releases/download/t
 doas > 1.0 | https://github.com/toxichemicals/BoxD-Packages/releases/download/doas-1.0/doas.tar.zst
 htop > 1.0 | https://github.com/toxichemicals/BoxD-Packages/releases/download/htop-1.0/htop.tar.zst
 big-shared-libs-firefox > 1.0 | https://github.com/toxichemicals/BoxD-Packages/releases/download/firefox-1/big-shared-libs-firefox.tar.zst
+alacritty > 1.0 | https://github.com/toxichemicals/BoxD-Packages/releases/download/alacritty-1/alacritty.tar.zst
