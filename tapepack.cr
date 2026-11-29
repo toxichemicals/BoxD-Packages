@@ -65,25 +65,30 @@ def bundle_dependencies(final_dir : String)
     puts "  -> Warning: Final directory '#{final_dir}' does not exist yet. Skipping dependency bundling."
     return
   end
+
   lib_target_dir = File.join(final_dir, "usr", "lib")
-  FileUtils.rm_rf(lib_target_dir)
   FileUtils.mkdir_p(lib_target_dir)
-  
+
   Dir.glob("#{final_dir}/**/*") do |path|
-    next if File.directory?(path)
+    next if File.directory?(path) || File.symlink?(path)
     next if path.includes?("/usr/lib/")
-    
+
     is_elf = false
-    File.open(path, "r") do |file|
-      buffer = Bytes.new(4)
-      bytes_read = file.read(buffer)
-      if bytes_read == 4 && buffer[0] == 0x7f && buffer[1] == 'E'.ord && buffer[2] == 'L'.ord && buffer[3] == 'F'.ord
-        is_elf = true
+    begin
+      File.open(path, "rb") do |file|
+        buffer = Bytes.new(4)
+        bytes_read = file.read(buffer)
+        if bytes_read == 4 && buffer[0] == 0x7f && buffer[1] == 'E'.ord && buffer[2] == 'L'.ord && buffer[3] == 'F'.ord
+          is_elf = true
+        end
       end
+    rescue
+      next
     end
     next unless is_elf
 
-    status = Process.run("ldd", [path], output: out_io = IO::Memory.new, error: Process::Redirect::Close)
+    out_io = IO::Memory.new
+    status = Process.run("ldd", [path], output: out_io, error: Process::Redirect::Close)
     if status.success?
       out_io.to_s.each_line do |line|
         if line =~ /\=\>\s*(\/[^\s]+)/
@@ -155,7 +160,6 @@ if [ -z "\$FINAL_DIR" ]; then
   echo 'ERROR: Could not find final directory "#{build_config.final_val}".'
   exit 1
 fi
-rm -rf "\$FINAL_DIR/usr/lib"
 mkdir -p "\$FINAL_DIR/usr/lib"
 
 find "\$FINAL_DIR" -type f \\( -path "*/bin/*" -o -path "*/sbin/*" -o -not -path "*/usr/lib/*" \\) | while read -r f; do
@@ -164,14 +168,14 @@ find "\$FINAL_DIR" -type f \\( -path "*/bin/*" -o -path "*/sbin/*" -o -not -path
     ldd "\$f" 2>/dev/null | grep '=>' | while read -r line; do
       lib_name=\$(echo "\$line" | awk '{print \$1}')
       lib_path=\$(echo "\$line" | awk '{print \$3}')
-      
+
       case "\$lib_name" in
         libc.so*|libm.so*|libdl.so*|libpthread.so*|librt.so*|ld-linux*|linux-vdso*)
           continue
           ;;
       esac
-      
-      if [ -f "\$lib_path" ]; then
+
+      if [ -f "\$lib_path" ] && [ ! -f "\$FINAL_DIR/usr/lib/\$lib_name" ]; then
         echo "  -> Bundling dependency: \$lib_path"
         cp -f "\$lib_path" "\$FINAL_DIR/usr/lib/"
       fi
@@ -194,12 +198,12 @@ if [ -z "\$FINAL_DIR" ]; then
   exit 1
 fi
 rm -f #{pkg_name}.tar.zst
-tar --zstd -C "\$FINAL_DIR" -cf #{pkg_name}.tar.zst .
+tar --zstd -C "\$FINAL_DIR" --transform='s|^\\./||' -cf #{pkg_name}.tar.zst .
 BASH
     run_cmd("rsync -avz#{port_rsync} #{pack_script} #{deploy_host}:#{remote_path}/")
     run_cmd("ssh #{port_ssh} #{deploy_host} 'cd #{remote_path} && bash #{pack_script}'")
     File.delete(pack_script) if File.exists?(pack_script)
-    
+
     run_cmd("rsync -avz#{port_rsync} #{deploy_host}:~/temp/tapepkg/deploy/#{pkg_name}/#{pkg_name}.tar.zst ./")
     puts "==> Success! Artifact downloaded: #{pkg_name}.tar.zst"
   else
@@ -216,7 +220,7 @@ BASH
       STDERR.puts "Error: Final directory '#{resolved_final}' not found after build."
       exit 1
     end
-    pack_cmd = "tar --zstd -C '#{resolved_final}' -cf '#{pkg_name}.tar.zst' ."
+    pack_cmd = "tar --zstd -C '#{resolved_final}' --transform='s|^\\./||' -cf '#{pkg_name}.tar.zst' ."
     run_cmd(pack_cmd)
     puts "==> Success! Local archive created: #{pkg_name}.tar.zst"
   end

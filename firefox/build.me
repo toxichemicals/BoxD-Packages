@@ -1,36 +1,28 @@
-exec=inline
+uexec=inline
 final=finaldir
 
 inscript{
 set -e
 
-STAGE_DIR="$(pwd)/finaldir"
-WORK_DIR="$(pwd)/.work"
+if [ -e ./finaldir ]; then
+  chmod -R u+w ./finaldir 2>/dev/null || true
+  rm -rf ./finaldir
+fi
+rm -f firefox-latest.tar.xz
 
-rm -rf "$STAGE_DIR" "$WORK_DIR"
-mkdir -p "$STAGE_DIR/usr/lib" "$STAGE_DIR/usr/bin" "$WORK_DIR"
+echo "==> Downloading latest Firefox tarball..."
+curl -fL -o firefox-latest.tar.xz "https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US"
 
-echo "==> Querying latest Firefox version via Python..."
-FF_VER="$(python3 -c '
-import json, urllib.request
-with urllib.request.urlopen("https://product-details.mozilla.org/1.0/firefox_versions.json", timeout=30) as resp:
-    data = json.load(resp)
-print(data["LATEST_FIREFOX_VERSION"])
-')"
+echo "==> Extracting Firefox into ./finaldir/usr/lib/firefox..."
+mkdir -p ./finaldir/usr/lib ./finaldir/usr/bin
+tar -xf firefox-latest.tar.xz -C ./finaldir/usr/lib
 
-echo "==> Latest Firefox version: ${FF_VER}"
-TARBALL="firefox-${FF_VER}.tar.xz"
-URL="https://archive.mozilla.org/pub/firefox/releases/${FF_VER}/linux-x86_64/en-US/${TARBALL}"
+echo "==> Creating /usr/bin/firefox wrapper..."
+cat <<'EOF' > ./finaldir/usr/bin/firefox
+#!/bin/sh
+exec /usr/lib/firefox/firefox "$@"
+EOF
+chmod +x ./finaldir/usr/bin/firefox
 
-echo "==> Downloading ${URL}..."
-curl -fL -o "${WORK_DIR}/${TARBALL}" "$URL"
-
-echo "==> Extracting binary archive into finaldir/usr/lib/firefox..."
-tar -xf "${WORK_DIR}/${TARBALL}" -C "${STAGE_DIR}/usr/lib"
-
-mkdir -p "${STAGE_DIR}/usr/bin"
-ln -sf /usr/lib/firefox/firefox "${STAGE_DIR}/usr/bin/firefox"
-
-rm -rf "$WORK_DIR"
-echo "==> Firefox ${FF_VER} staged in ${STAGE_DIR}"
+echo "==> Build staged successfully!"
 }

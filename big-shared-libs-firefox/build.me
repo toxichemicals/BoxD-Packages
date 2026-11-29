@@ -1,0 +1,66 @@
+uexec=inline
+final=finaldir
+
+inscript{
+set -e
+
+if [ -e ./finaldir ]; then
+  chmod -R u+w ./finaldir 2>/dev/null || true
+  rm -rf ./finaldir
+fi
+
+mkdir -p ./finaldir/usr/lib
+
+SCAN_DIR="$(mktemp -d /tmp/ff-libs-scan.XXXXXX)"
+trap 'rm -rf "$SCAN_DIR"' EXIT
+
+FF_TAR="../firefox/firefox.tar.zst"
+if [ -f "$FF_TAR" ]; then
+  echo "==> Extracting $FF_TAR for dependency scan..."
+  tar --zstd -xf "$FF_TAR" -C "$SCAN_DIR"
+else
+  echo "==> firefox.tar.zst not found; downloading Firefox tarball for dependency scan..."
+  curl -fsSL -o "$SCAN_DIR/ff.tar.xz" "https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US"
+  mkdir -p "$SCAN_DIR/usr/lib"
+  tar -xf "$SCAN_DIR/ff.tar.xz" -C "$SCAN_DIR/usr/lib"
+fi
+
+echo "==> Scanning ELF dependencies..."
+export LD_LIBRARY_PATH="$SCAN_DIR/usr/lib/firefox"
+{
+  find "$SCAN_DIR/usr/bin" "$SCAN_DIR/usr/lib/firefox" -type f 2>/dev/null | while read -r f; do
+    if head -c 4 "$f" 2>/dev/null | grep -q $'\x7fELF'; then
+      ldd "$f" 2>/dev/null | awk '$3 ~ /^\// {print $3}'
+    fi
+  done | grep -v "^$SCAN_DIR/usr/lib/firefox/"
+
+  # Include common runtime/dlopen candidates Firefox may request dynamically
+  for pat in \
+    "/usr/lib/libdl.so*" \
+    "/usr/lib/libpthread.so*" \
+    "/usr/lib/libGL.so*" \
+    "/usr/lib/libEGL.so*" \
+    "/usr/lib/libvulkan.so*" \
+    "/usr/lib/libpulse*.so*" \
+    "/usr/lib/libpipewire*.so*" \
+    "/usr/lib/libdbus*.so*" \
+    "/usr/lib/libnotify*.so*" \
+    "/usr/lib/libxkbcommon*.so*"
+  do
+    for p in $pat; do
+      [ -e "$p" ] && echo "$p"
+    done
+  done
+} | sort -u | while read -r src; do
+  [ -e "$src" ] || continue
+  base="$(basename "$src")"
+  case "$base" in
+    libc.so*|libc-*.so|ld-linux*)
+      continue
+      ;;
+  esac
+  cp -Ln "$src" "./finaldir/usr/lib/$base" 2>/dev/null || true
+done
+
+echo "==> Staged $(ls -1 ./finaldir/usr/lib | wc -l) libraries in ./finaldir/usr/lib"
+}
