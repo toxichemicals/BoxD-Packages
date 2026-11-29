@@ -1,0 +1,1 @@
+firefox > 161.0 | https://github.com/toxichemicals/BoxD-Packages/releases/download/firefox-1/firefox.tar.zst
