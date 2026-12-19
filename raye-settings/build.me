@@ -3,8 +3,8 @@ final=tape-deliver
 
 # Build host requirements, checked by tapepack on the builder before anything runs.
 # apt is checked on Debian-family builders (Raye Linux), pacman on Arch-family ones.
-dep-on-pkg-apt=dpkg-dev fakeroot zstd
-dep-on-pkg-pacman=dpkg fakeroot zstd
+dep-on-pkg-apt=dpkg-dev fakeroot zstd build-essential make
+dep-on-pkg-pacman=dpkg fakeroot zstd base-devel
 dep-on-command=dpkg-buildpackage dpkg-checkbuilddeps dpkg-parsechangelog dpkg-deb fakeroot zstd tar sha256sum cc make
 
 inscript{
