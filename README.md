@@ -5,6 +5,9 @@ This is where we store the build files for BoxD packages that we build ourselves
 # Tapepack Documentation
 `tapepack` is the packaging utility for building **BoxD** packages (`.tar.zst` archives) from a package directory containing a `build.me` manifest. Each package is named after the directory you run `tapepack` from (`<package-name>.tar.zst`), stages files into a configured output directory, auto-bundles non-core ELF shared library dependencies into `usr/lib`, and compresses the result with `zstd`.
 
+## Where to find
+Find tapepack in the tapepack utils repo, at toxichemicals/tapepack-utils
+
 ## Usage
 
 Run `tapepack` from inside a package directory (for example, `~/Projects/BoxD-packages/<pkg>`):
