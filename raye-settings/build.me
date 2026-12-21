@@ -64,19 +64,24 @@ build() {
     profile=(--build-profiles=nocheck)
   fi
 
-  echo "==> checking Build-Depends"
-  if ! missing=$(dpkg-checkbuilddeps ${profile[@]+"${profile[@]}"} 2>&1); then
-    echo "warning: unmet build dependencies: ${missing#dpkg-checkbuilddeps: }"
+  # Always run "sudo apt-get build-dep ." (a no-op when everything is already installed).
+  # -n: this runs detached with no terminal, so sudo must be passwordless instead of prompting.
+  if [ "$INSTALL_DEPS" = 1 ]; then
+    echo "==> sudo apt-get build-dep ."
     SUDO=""
     [ "$(id -u)" = 0 ] || SUDO="sudo -n"
-    if [ "$INSTALL_DEPS" = 1 ] && { [ "$(id -u)" = 0 ] || sudo -n true 2>/dev/null; }; then
-      $SUDO env DEBIAN_FRONTEND=noninteractive apt-get build-dep -y ${profile[@]+"${profile[@]}"} ./ ||
-        { echo "error: apt-get build-dep failed (is the runner's apt archive new enough?)"; return 20; }
-    else
-      echo "error: cannot install them (need root or passwordless sudo). On the runner run:"
-      echo "error:   sudo apt-get build-dep ${profile[*]:-} $SRC/"
+    if [ -n "$SUDO" ] && ! sudo -n true 2>/dev/null; then
+      echo "error: sudo needs a password on the runner. Make it passwordless for this user, or run there:"
+      echo "error:   cd $SRC && sudo apt-get build-dep ."
       return 21
     fi
+    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get build-dep -y ${profile[@]+"${profile[@]}"} . ||
+      { echo "error: apt-get build-dep failed (is the runner's apt archive new enough?)"; return 20; }
+  fi
+  echo "==> checking Build-Depends"
+  if ! missing=$(dpkg-checkbuilddeps ${profile[@]+"${profile[@]}"} 2>&1); then
+    echo "error: unmet build dependencies: ${missing#dpkg-checkbuilddeps: }"
+    return 22
   fi
 
   if command -v ccache >/dev/null 2>&1; then
