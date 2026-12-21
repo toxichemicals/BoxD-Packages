@@ -1,129 +1,154 @@
+# build.me for https://github.com/toxichemicals/raye-theme
+#
+# Put this file alone in an empty directory and run, from there:
+#     tapepack -d user@debian-host
+# The source is cloned ON the Debian runner (nothing but this file is sent), built with
+# dpkg-buildpackage, and cached for the next run (see tapepack-daemon: one hour idle).
+#
+# What comes back to you:
+#   raye-theme-issues.log   every error / warning line of the build, de-duplicated (ALWAYS, even on failure)
+#   *.deb                   the packages dpkg-buildpackage made (on success)
+#   raye-theme.tar.zst      a small BoxD package holding BUILD-INFO (commit, time, deb checksums)
+# The complete output stays on the runner: tapepack -d user@debian-host --attach
+#
+# The source targets Raye's own archive (changelog "resolute"): the Debian runner needs a recent Plasma 6.x
+# in its archive (testing / unstable) for the Build-Depends to resolve.
+
+name=raye-theme
 exec=inline
-final=tape-deliver
+final=dist
 
-# Build host requirements, checked by tapepack on the builder before anything runs.
-# apt is checked on Debian-family builders (Raye Linux), pacman on Arch-family ones.
-dep-on-pkg-apt=dpkg-dev fakeroot zstd build-essential make
-dep-on-pkg-pacman=dpkg fakeroot zstd base-devel
-dep-on-command=dpkg-buildpackage dpkg-checkbuilddeps dpkg-parsechangelog dpkg-deb fakeroot zstd tar sha256sum cc make
+dep-on-pkg-apt=dpkg-dev debhelper fakeroot git ca-certificates ccache
+dep-on-command=dpkg-buildpackage dpkg-checkbuilddeps git python3
 
-inscript{
-set -eu
+inscript {
+set -u
 
-# ---------------------------------------------------------------------------
-# Raye remote build for tapepack.
-#
-#   cd ~/Projects/BoxD-Packages/raye-settings
-#   ../tapepack --deploy you@builder [-p port]
-#
-# The builder compiles the package and tapepack sends back
-# raye-settings.tar.zst (named after this folder) holding:
-#
-#   <source>-<version>-raw.tar   the raw build: the staged install root, i.e.
-#                                what the package puts on / (usr/, etc/ ...),
-#                                taken out of the .deb so it is the same bits.
-#                                Kept as an inner tar on purpose: tapepack
-#                                copies every shared library an ELF file in
-#                                the archive needs into usr/lib, and that
-#                                would flood a raw Qt/KDE build with the
-#                                builder's libraries.
-#   <package>_<version>_<arch>.deb   the .deb(s), ready for apt install
-#   BUILD-INFO.txt, SHA256SUMS, build.log
-#
-# The builder needs: ssh, rsync, zstd, git (or an uploaded ./src), and a
-# Raye Linux of the same release as the PCs the .deb is for. The build tools
-# are declared in the dep-on-* lines above, and tapepack stops with a list of
-# what is missing before building. Build dependencies from debian/control are
-# still installed here when the builder has passwordless sudo.
-# ---------------------------------------------------------------------------
+# ---- settings ----------------------------------------------------------------------------------
+REPO="https://github.com/toxichemicals/raye-theme.git"
+BRANCH=""          # empty = the repository's default branch
+RUN_TESTS=1        # 0 = DEB_BUILD_OPTIONS=nocheck: skips the test suite and its test-only build deps
+INSTALL_DEPS=1     # 1 = apt-get build-dep missing Build-Depends when we are root or have passwordless sudo
 
-# --- what to build (edit these) -------------------------------------------
-# By default the builder clones REPO_URL at REPO_BRANCH, so push first. To
-# build what is committed here instead, without pushing, put the source in
-# ./src before running tapepack (any folder with a debian/ inside is used):
-#   git -C ~/Projects/raye-settings archive --prefix=src/ HEAD | tar -x -C .
-REPO_URL="https://github.com/toxichemicals/raye-settings"
-REPO_BRANCH="dev"
-SKIP_TESTS="no"      # yes: DEB_BUILD_OPTIONS=nocheck, much faster
-AUTO_DEPS="yes"      # yes: apt-get install missing debian/control build deps (needs sudo -n)
-INCREMENTAL="no"     # yes: dpkg-buildpackage -nc, reuse the last build's objects
-# ---------------------------------------------------------------------------
+# ---- tapepack provides these on a --deploy run; fall back to local paths otherwise --------------
+: "${TAPEPACK_CACHE:=$PWD/.cache}"
+: "${TAPEPACK_ARTIFACTS:=$PWD/artifacts}"
+mkdir -p "$TAPEPACK_CACHE" "$TAPEPACK_ARTIFACTS"
 
-HERE=$(pwd)
-DELIVER="$HERE/tape-deliver"
-say() { echo "==> $*"; }
-die() { echo "ERROR: $*" >&2; exit 1; }
+SRC="$TAPEPACK_CACHE/src"
+FULL="$TAPEPACK_CACHE/build-full.log"
+ISSUES="$TAPEPACK_ARTIFACTS/raye-theme-issues.log"
 
-say "Builder: $(hostname), $(. /etc/os-release && echo "${PRETTY_NAME:-unknown}"), $(dpkg --print-architecture), $(nproc) CPUs"
+# ---- the build (all of its output goes through the issue filter below) ---------------------------
+build() {
+  echo "==> raye-theme: source ($REPO)"
+  fresh_clone() { rm -rf "$SRC"; git clone --depth 1 ${BRANCH:+--branch "$BRANCH"} "$REPO" "$SRC"; };
+  if [ -d "$SRC/.git" ]; then
+    echo "    cache hit: updating the cached clone (TAPEPACK_CACHED=${TAPEPACK_CACHED:-0})"
+    git -C "$SRC" remote set-url origin "$REPO" &&
+      git -C "$SRC" fetch --depth 1 origin "${BRANCH:-HEAD}" &&
+      git -C "$SRC" reset --hard FETCH_HEAD &&
+      git -C "$SRC" clean -ffdxq ||
+      { echo "warning: cached clone is unusable, cloning again"; fresh_clone || return 10; }
+  else
+    echo "    cache miss: cloning"
+    fresh_clone || return 10
+  fi
+  cd "$SRC" || return 10
+  echo "    commit: $(git rev-parse --short HEAD) $(git log -1 --format=%s)"
 
-# clean what an earlier run left behind (a source tree uploaded in ./src stays)
-rm -rf "$DELIVER" "$HERE/raw-root"
-rm -f "$HERE"/*.deb "$HERE"/*.ddeb "$HERE"/*.buildinfo "$HERE"/*.changes "$HERE"/*.tar.zst "$HERE/build.log"
-if [ "$INCREMENTAL" != "yes" ]; then rm -rf "$HERE/checkout"; fi
+  export DEB_BUILD_OPTIONS="parallel=$(nproc)"
+  profile=()
+  if [ "$RUN_TESTS" = 0 ]; then
+    DEB_BUILD_OPTIONS="$DEB_BUILD_OPTIONS nocheck"
+    profile=(--build-profiles=nocheck)
+  fi
 
-# --- privileges for apt ------------------------------------------------------
-if [ "$(id -u)" = 0 ]; then SUDO=""; else SUDO="sudo -n"; fi
-can_install() { [ -z "$SUDO" ] || $SUDO true 2>/dev/null; }
-install_pkgs() {
-    [ "$AUTO_DEPS" = "yes" ] || die "missing: $*  (AUTO_DEPS is off) Install with: sudo apt install $*"
-    can_install || die "missing: $*  and this account has no passwordless sudo. On the builder run once: sudo apt install $*"
-    say "Installing: $*"
-    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"; }
+  echo "==> checking Build-Depends"
+  if ! missing=$(dpkg-checkbuilddeps ${profile[@]+"${profile[@]}"} 2>&1); then
+    echo "warning: unmet build dependencies: ${missing#dpkg-checkbuilddeps: }"
+    SUDO=""
+    [ "$(id -u)" = 0 ] || SUDO="sudo -n"
+    if [ "$INSTALL_DEPS" = 1 ] && { [ "$(id -u)" = 0 ] || sudo -n true 2>/dev/null; }; then
+      $SUDO env DEBIAN_FRONTEND=noninteractive apt-get build-dep -y ${profile[@]+"${profile[@]}"} ./ ||
+        { echo "error: apt-get build-dep failed (is the runner's apt archive new enough?)"; return 20; }
+    else
+      echo "error: cannot install them (need root or passwordless sudo). On the runner run:"
+      echo "error:   sudo apt-get build-dep ${profile[*]:-} $SRC/"
+      return 21
+    fi
+  fi
 
-# --- source ------------------------------------------------------------------
-if [ -d "$HERE/src/debian" ]; then
-    SRC="$HERE/src"
-    say "Building the source uploaded in ./src"
-else
-    command -v git >/dev/null 2>&1 || install_pkgs git
-    say "Cloning $REPO_URL ($REPO_BRANCH)"
-    if [ ! -d "$HERE/checkout/.git" ]; then git clone --depth 1 --branch "$REPO_BRANCH" "$REPO_URL" "$HERE/checkout"; fi
-    SRC="$HERE/checkout"
+  if command -v ccache >/dev/null 2>&1; then
+    export CCACHE_DIR="$TAPEPACK_CACHE/ccache" CCACHE_MAXSIZE=3G
+    export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache
+    echo "    ccache on ($CCACHE_DIR)"
+  fi
+
+  rm -f "$TAPEPACK_CACHE"/*.deb "$TAPEPACK_CACHE"/*.buildinfo "$TAPEPACK_CACHE"/*.changes
+  echo "==> dpkg-buildpackage -b -us -uc   (tests: $([ "$RUN_TESTS" = 0 ] && echo off || echo on))"
+  dpkg-buildpackage -b -us -uc
+  rc=$?
+  command -v ccache >/dev/null 2>&1 && ccache -s 2>/dev/null | head -n 8
+  return $rc
+};
+
+# ---- error / warning extraction ------------------------------------------------------------------
+ERR_RE='(^|[^[:alnum:]_])(error|fatal|failed|failure|traceback|undefined reference|segmentation fault)([^[:alnum:]_]|$)|^E: |^E  |^FAILED |\*\*\* |command not found|No such file or directory'
+WARN_RE='(^|[^[:alnum:]_])(warning|deprecated)([^[:alnum:]_]|$)|^W: '
+NOISE_RE='[^0-9]0 (errors?|fail(ed|ures?)|warnings?)|(errors?|fail(ed|ures?)|warnings?)[:=] *0([^0-9]|$)|^[0-9]+:[[:space:]]*(/[^ ]*/)?(ccache|c\+\+|g\+\+|gcc|cc|clang(\+\+)?) .* -c '
+
+# $1 = pattern, $2 = cap. Prints "<line in the full log>: <text>", de-duplicated by text.
+extract() {
+  sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/\r//g' "$FULL" |
+    grep -nE -i -e "$1" | grep -vE -i -e "$NOISE_RE" |
+    awk -F: -v cap="$2" '{ t=$0; sub(/^[0-9]+:/, "", t); if (!(t in seen)) { seen[t]=1; n++; if (n<=cap) print $1 ": " t } }
+                         END { if (n>cap) print "... and " (n-cap) " more distinct lines (see the full log)" }'
+};
+
+write_issues() {
+  local rc="$1" errs warns
+  errs=$(extract "$ERR_RE" 300)
+  warns=$(extract "$WARN_RE" 300)
+  {
+    echo "# raye-theme build issues"
+    echo "# result:  $([ "$rc" = 0 ] && echo success || echo "FAILED (exit $rc)")"
+    echo "# commit:  $(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+    echo "# built:   $(date -u +%Y-%m-%dT%H:%M:%SZ) on $(hostname)   tests: $([ "$RUN_TESTS" = 0 ] && echo off || echo on)"
+    echo "# numbers are lines of the complete build output (tapepack -d <host> --attach shows it)"
+    echo
+    echo "## errors ($(printf '%s' "$errs" | grep -c .))"
+    printf '%s\n' "$errs"
+    echo
+    echo "## warnings ($(printf '%s' "$warns" | grep -c .))"
+    printf '%s\n' "$warns"
+  } > "$ISSUES"
+  echo "==> issue log: $(printf '%s' "$errs" | grep -c .) error line(s), $(printf '%s' "$warns" | grep -c .) warning line(s) -> $(basename "$ISSUES")"
+};
+
+# ---- run ---------------------------------------------------------------------------------------
+HERE="$PWD"
+rm -rf "$HERE/dist"
+build 2>&1 | tee "$FULL"
+rc=${PIPESTATUS[0]}
+write_issues "$rc"
+cd "$HERE" || exit 1
+
+if [ "$rc" = 0 ]; then
+  debs=$(ls "$TAPEPACK_CACHE"/*.deb 2>/dev/null)
+  if [ -z "$debs" ]; then
+    echo "error: dpkg-buildpackage succeeded but produced no .deb files"
+    exit 30
+  fi
+  cp -f $debs "$TAPEPACK_ARTIFACTS/"
+  mkdir -p dist/usr/share/doc/raye-theme-build
+  {
+    echo "raye-theme built by tapepack on $(hostname) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "commit: $(git -C "$SRC" rev-parse HEAD)"
+    echo
+    ( cd "$TAPEPACK_CACHE" && sha256sum -- *.deb )
+  } > dist/usr/share/doc/raye-theme-build/BUILD-INFO
+  echo "==> $(echo "$debs" | wc -l) package(s): $(for d in $debs; do basename "$d"; done | tr '\n' ' ')"
 fi
-[ -f "$SRC/debian/control" ] || die "$SRC has no debian/control; is this a Debian source tree?"
-cd "$SRC"
-COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo "not-from-git")
-SRCPKG=$(dpkg-parsechangelog -l debian/changelog -S Source)
-VERSION=$(dpkg-parsechangelog -l debian/changelog -S Version)
-say "Source package: $SRCPKG $VERSION ($COMMIT)"
-
-# --- build dependencies -----------------------------------------------------
-if ! dpkg-checkbuilddeps 2>/dev/null; then
-    miss=$(dpkg-checkbuilddeps 2>&1 | sed -n 's/^.*Unmet build dependencies: //p' | sed -e 's/([^)]*)//g' -e 's/\[[^]]*\]//g' -e 's/<[^>]*>//g' -e 's/ *| *[^ ]*//g' -e 's/:[a-z]*//g' -e 's/debhelper-compat/debhelper/g')
-    say "Unmet build dependencies: $miss"
-    install_pkgs $miss
-    dpkg-checkbuilddeps || die "build dependencies are still unmet; see above"
-fi
-
-# --- build -------------------------------------------------------------------
-export QT_QPA_PLATFORM=offscreen   # the tests need no screen over ssh
-if [ "$SKIP_TESTS" = "yes" ]; then export DEB_BUILD_OPTIONS="nocheck ${DEB_BUILD_OPTIONS:-}"; fi
-NC=""
-if [ "$INCREMENTAL" = "yes" ]; then NC="-nc"; fi
-RC="$HERE/.build-rc"
-say "dpkg-buildpackage -b -us -uc -j$(nproc) $NC"
-( dpkg-buildpackage -b -us -uc -j"$(nproc)" $NC && echo 0 >"$RC" || echo "$?" >"$RC" ) 2>&1 | tee "$HERE/build.log"
-[ "$(cat "$RC")" = 0 ] || die "dpkg-buildpackage failed. The log stays on the builder: $HERE/build.log"
-cd "$HERE"
-rm -f "$RC"
-
-# --- deliverables ------------------------------------------------------------
-set -- *.deb
-[ -e "$1" ] || die "the build produced no .deb"
-mkdir -p "$DELIVER" "$HERE/raw-root"
-for d in *.deb; do
-    say "Unpacking $d into the raw build"
-    dpkg-deb -x "$d" "$HERE/raw-root"
-done
-VSAFE=$(echo "$VERSION" | tr ':' '_')
-tar --owner=0 --group=0 --numeric-owner -C "$HERE/raw-root" -cf "$DELIVER/$SRCPKG-$VSAFE-raw.tar" .
-cp -a *.deb "$DELIVER/"
-cp -a "$HERE/build.log" "$DELIVER/build.log"
-printf 'source:   %s\nversion:  %s\ncommit:   %s\nbuilt on: %s (%s)\nbuilt at: %s\nrepo:     %s %s\ntests:    %s\n' \
-    "$SRCPKG" "$VERSION" "$COMMIT" "$(hostname)" "$(. /etc/os-release && echo "${PRETTY_NAME:-unknown}")" \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$REPO_URL" "$REPO_BRANCH" \
-    "$([ "$SKIP_TESTS" = yes ] && echo skipped || echo ran)" > "$DELIVER/BUILD-INFO.txt"
-( cd "$DELIVER" && sha256sum -- * > SHA256SUMS )
-say "Ready to send back:"
-ls -l "$DELIVER"
+exit "$rc"
 }
